@@ -127,7 +127,7 @@ class HomeAssistantClient:
         """Convert nordpool ``raw_tomorrow`` entries to canonical format."""
         result: list[dict[str, Any]] = []
         for entry in raw:
-            start = entry.get("start") or entry.get("datetime") or entry.get("time")
+            start = entry.get("start") or entry.get("datetime") or entry.get("time") or entry.get("from")
             price = entry.get("value") or entry.get("price")
             if start is None or price is None:
                 logger.warning("Skipping incomplete nordpool entry: %s", entry)
@@ -140,7 +140,7 @@ class HomeAssistantClient:
         """Validate and normalise a generic ``[{datetime, price}]`` list."""
         result: list[dict[str, Any]] = []
         for entry in raw:
-            dt = entry.get("datetime") or entry.get("time") or entry.get("start")
+            dt = entry.get("datetime") or entry.get("time") or entry.get("start") or entry.get("from")
             price = entry.get("price") or entry.get("value")
             if dt is None or price is None:
                 logger.warning("Skipping incomplete price entry: %s", entry)
