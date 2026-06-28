@@ -8,8 +8,8 @@ implementations:
    WhatsApp Web session).  Suitable for desktop / interactive use.
 
 2. ``SeleniumSender``   – Drives WhatsApp Web via Selenium / ChromeDriver.
-   More reliable for headless / Docker environments because you can
-   persist the Chrome profile between runs.
+   Uses the direct wa.me URL approach (same as pywhatkit) for reliability.
+   Supports headless mode after first-time QR login.
 
 3. ``WhatsAppCloudAPISender`` – Stub for the official WhatsApp Cloud API
    (Meta).  Fill in your credentials to activate.
@@ -132,34 +132,29 @@ class SeleniumSender(WhatsAppSender):
     """
     Send via WhatsApp Web driven by Selenium and ChromeDriver.
 
+    Uses the direct ``https://web.whatsapp.com/send?phone=...&text=...`` URL
+    approach — the same method pywhatkit uses internally — which is far more
+    reliable than navigating via the search box.
+
+    For group chats, set ``WHATSAPP_GROUP_NAME`` to the exact group name as
+    shown in WhatsApp Web; the sender will search for it and open it directly.
+
     Setup
     -----
-    1. Install Chrome + ChromeDriver inside your Docker image.
-    2. On first run (interactive), scan the QR code to log in.
-    3. Mount the Chrome profile directory as a Docker volume so the session
-       persists across container restarts (see docker-compose.yml).
+    1. Install ChromeDriver: ``brew install chromedriver`` (macOS).
+    2. On first run set ``SELENIUM_HEADLESS=false`` and scan the QR code.
+    3. After login the session is saved in ``CHROME_PROFILE_DIR``.
+    4. Set ``SELENIUM_HEADLESS=true`` for all subsequent runs.
 
     Environment variables
     ---------------------
-    ``CHROME_PROFILE_DIR``   Path to Chrome user-data directory
-                             (default: ``/app/chrome_profile``).
-    ``WHATSAPP_GROUP_NAME``  Exact group name as shown in WhatsApp Web
-                             (used when ``WHATSAPP_GROUP_ID`` is empty).
-    ``SELENIUM_HEADLESS``    Set to ``false`` to show the browser window
-                             (required for first-time QR scan).
-    ``SELENIUM_QR_TIMEOUT``  Seconds to wait for QR scan / login
-                             (default: 120).
+    ``CHROME_PROFILE_DIR``    Path to Chrome user-data directory.
+    ``WHATSAPP_GROUP_NAME``   Exact group name shown in WhatsApp Web.
+    ``WHATSAPP_GROUP_ID``     Phone number (+31612345678) for direct messages.
+    ``SELENIUM_HEADLESS``     ``true`` (default) | ``false``.
+    ``SELENIUM_QR_TIMEOUT``   Seconds to wait for login (default: 120).
+    ``SELENIUM_SEND_DELAY``   Seconds to wait after opening chat (default: 4).
     """
-
-    # Selectors that work with the current WhatsApp Web (2024+)
-    # WhatsApp Web uses aria-labels which are more stable than data-tab indices
-    _SEARCH_SELECTORS = [
-        '//div[@contenteditable="true"][@data-tab="3"]',
-        '//div[@aria-label="Search input textbox"]',
-        '//div[@aria-label="Zoeken in of nieuwe chat starten"]',
-        '//div[contains(@aria-label,"Search")][@contenteditable="true"]',
-        '//div[contains(@aria-label,"Zoek")][@contenteditable="true"]',
-    ]
 
     _MSG_SELECTORS = [
         '//div[@contenteditable="true"][@data-tab="10"]',
@@ -171,8 +166,12 @@ class SeleniumSender(WhatsAppSender):
 
     def __init__(self, headless: bool = True) -> None:
         self._headless = headless
-        self._profile_dir = os.getenv("CHROME_PROFILE_DIR", "/app/chrome_profile")
+        self._profile_dir = os.getenv(
+            "CHROME_PROFILE_DIR",
+            os.path.expanduser("~/.whatsapp_chrome_profile"),
+        )
         self._qr_timeout = int(os.getenv("SELENIUM_QR_TIMEOUT", "120"))
+        self._send_delay = int(os.getenv("SELENIUM_SEND_DELAY", "4"))
 
     def send(self, recipient: str, message: str) -> None:
         try:
@@ -188,10 +187,10 @@ class SeleniumSender(WhatsAppSender):
                 "selenium is not installed. Run: pip install selenium"
             ) from exc
 
-        group_name = os.getenv(
-            "WHATSAPP_GROUP_NAME",
-            os.getenv("WHATSAPP_GROUP_ID", recipient),
-        )
+        import urllib.parse  # noqa: PLC0415
+
+        phone = os.getenv("WHATSAPP_GROUP_ID", recipient).lstrip("+")
+        group_name = os.getenv("WHATSAPP_GROUP_NAME", "")
 
         options = Options()
         if self._headless:
@@ -201,75 +200,106 @@ class SeleniumSender(WhatsAppSender):
         options.add_argument("--disable-gpu")
         options.add_argument("--window-size=1920,1080")
         options.add_argument(f"--user-data-dir={self._profile_dir}")
-        # Suppress automation banners
         options.add_experimental_option("excludeSwitches", ["enable-automation"])
         options.add_experimental_option("useAutomationExtension", False)
 
-        service = Service()  # chromedriver must be on PATH
+        service = Service()
         driver = webdriver.Chrome(service=service, options=options)
         wait_login = WebDriverWait(driver, self._qr_timeout)
         wait_ui = WebDriverWait(driver, 30)
 
         try:
-            driver.get("https://web.whatsapp.com")
-            logger.info(
-                "Selenium: waiting up to %ds for WhatsApp Web login…",
-                self._qr_timeout,
-            )
+            if group_name:
+                # --- Group chat: search by name ---
+                logger.info("Selenium: opening WhatsApp Web for group '%s'.", group_name)
+                driver.get("https://web.whatsapp.com")
+                self._wait_for_login(driver, wait_login)
 
-            # Wait until any of the known search box selectors appears
-            search_box = self._wait_for_any(
-                driver, wait_login, By.XPATH, self._SEARCH_SELECTORS,
-                "Login / search box not found – did you scan the QR code?",
-            )
+                # Search for the group
+                search_selectors = [
+                    '//div[@contenteditable="true"][@data-tab="3"]',
+                    '//div[@aria-label="Search input textbox"]',
+                    '//div[@aria-label="Zoeken in of nieuwe chat starten"]',
+                    '//div[contains(@aria-label,"Search")][@contenteditable="true"]',
+                    '//div[contains(@aria-label,"Zoek")][@contenteditable="true"]',
+                ]
+                search_box = self._find_any(driver, wait_ui, By.XPATH, search_selectors)
+                search_box.click()
+                time.sleep(0.5)
+                search_box.send_keys(group_name)
+                time.sleep(2)
 
-            logger.info("Selenium: searching for group '%s'.", group_name)
-            search_box.click()
-            time.sleep(0.5)
-            search_box.send_keys(group_name)
-            time.sleep(2)
+                group_xpath = f'//span[@title="{group_name}"]'
+                wait_ui.until(EC.presence_of_element_located((By.XPATH, group_xpath)))
+                driver.find_element(By.XPATH, group_xpath).click()
+                time.sleep(1)
 
-            # Click the first matching chat result
-            group_xpath = f'//span[@title="{group_name}"]'
-            wait_ui.until(EC.presence_of_element_located((By.XPATH, group_xpath)))
-            driver.find_element(By.XPATH, group_xpath).click()
-            time.sleep(1)
+            else:
+                # --- Direct message: use send URL (same as pywhatkit) ---
+                encoded = urllib.parse.quote(message)
+                url = f"https://web.whatsapp.com/send?phone={phone}&text={encoded}"
+                logger.info("Selenium: opening direct chat URL for %s.", phone)
+                driver.get(url)
+                self._wait_for_login(driver, wait_login)
+                time.sleep(self._send_delay)
 
-            # Find message input box
-            msg_box = self._wait_for_any(
+            # Find message input and send
+            msg_box = self._find_any(
                 driver, wait_ui, By.XPATH, self._MSG_SELECTORS,
-                "Message input box not found.",
             )
 
-            # Send line by line to preserve newlines
-            for line in message.split("\n"):
-                msg_box.send_keys(line)
-                msg_box.send_keys(Keys.SHIFT + Keys.ENTER)
-            msg_box.send_keys(Keys.ENTER)
+            if group_name:
+                # For groups we type the message manually
+                for line in message.split("\n"):
+                    msg_box.send_keys(line)
+                    msg_box.send_keys(Keys.SHIFT + Keys.ENTER)
 
+            # Press Enter to send (text already in box for direct URL method)
+            msg_box.send_keys(Keys.ENTER)
             time.sleep(3)
-            logger.info("Selenium: message sent to '%s'.", group_name)
+            logger.info("Selenium: message sent successfully.")
+
         finally:
             driver.quit()
 
+    def _wait_for_login(self, driver, wait) -> None:
+        """Wait until WhatsApp Web is fully loaded and logged in."""
+        from selenium.webdriver.common.by import By  # noqa: PLC0415
+        from selenium.webdriver.support import expected_conditions as EC  # noqa: PLC0415
+
+        logged_in_selectors = [
+            '//div[@contenteditable="true"][@data-tab="3"]',
+            '//div[@aria-label="Search input textbox"]',
+            '//div[@aria-label="Zoeken in of nieuwe chat starten"]',
+            '//div[contains(@aria-label,"Search")][@contenteditable="true"]',
+            '//div[contains(@aria-label,"Zoek")][@contenteditable="true"]',
+            # For direct URL: message box appears without needing search
+            '//div[@contenteditable="true"][@data-tab="10"]',
+            '//div[@aria-label="Type a message"][@contenteditable="true"]',
+            '//div[@aria-label="Typ een bericht"][@contenteditable="true"]',
+        ]
+        logger.info(
+            "Selenium: waiting up to %ds for WhatsApp Web login…",
+            self._qr_timeout,
+        )
+        self._find_any(driver, wait, By.XPATH, logged_in_selectors)
+
     @staticmethod
-    def _wait_for_any(driver, wait, by, selectors: list[str], error_msg: str):
-        """Try each selector in turn; return the first element found."""
+    def _find_any(driver, wait, by, selectors: list[str]):
+        """Return the first element matched by any selector in the list."""
         from selenium.webdriver.support import expected_conditions as EC  # noqa: PLC0415
         from selenium.common.exceptions import TimeoutException  # noqa: PLC0415
 
-        last_exc = None
         for selector in selectors:
             try:
-                element = wait.until(
+                return wait.until(
                     EC.presence_of_element_located((by, selector))
                 )
-                logger.debug("Selenium: matched selector '%s'", selector)
-                return element
-            except TimeoutException as exc:
-                last_exc = exc
+            except TimeoutException:
                 continue
-        raise TimeoutException(error_msg) from last_exc
+        raise TimeoutException(
+            f"None of the selectors matched: {selectors}"
+        )
 
 
 # ---------------------------------------------------------------------------
