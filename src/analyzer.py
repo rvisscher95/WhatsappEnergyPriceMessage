@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+_AMS = ZoneInfo("Europe/Amsterdam")
 
 
 @dataclass
@@ -124,6 +127,13 @@ class PriceAnalyzer:
                 dt = PriceAnalyzer._parse_datetime(str(dt_raw))
                 if dt is None:
                     continue
+
+            # Convert to Amsterdam local time so displayed hours are correct
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(_AMS)
+            else:
+                # Assume UTC if no timezone info present
+                dt = dt.replace(tzinfo=timezone.utc).astimezone(_AMS)
 
             rows.append({"datetime": dt, "price": price})
 
