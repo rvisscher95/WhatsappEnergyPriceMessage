@@ -1,0 +1,72 @@
+version: "3.9"
+
+# =============================================================================
+# docker-compose.yml – WhatsApp Energy Price Message
+#
+# Usage:
+#   docker compose up -d                  # run pywhatkit backend (default)
+#   docker compose --profile selenium up  # run selenium backend
+# =============================================================================
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # pywhatkit backend (default)
+  # Suitable when you have a browser session available on the host or you
+  # intend to use the WhatsApp Cloud API backend.
+  # ---------------------------------------------------------------------------
+  energy-price-bot:
+    build:
+      context: .
+      target: pywhatkit
+    container_name: energy_price_bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      # Persist logs outside the container
+      - ./logs:/app/logs
+    environment:
+      - TZ=Europe/Amsterdam
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------------------------------------------------------------------------
+  # selenium backend  (opt-in via --profile selenium)
+  # Mount the chrome_profile volume so the WhatsApp Web session survives
+  # container restarts.
+  # ---------------------------------------------------------------------------
+  energy-price-bot-selenium:
+    profiles:
+      - selenium
+    build:
+      context: .
+      target: selenium
+    container_name: energy_price_bot_selenium
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - chrome_profile:/app/chrome_profile
+      - ./logs:/app/logs
+    environment:
+      - TZ=Europe/Amsterdam
+      - WHATSAPP_BACKEND=selenium
+      - SELENIUM_HEADLESS=true
+      - CHROME_PROFILE_DIR=/app/chrome_profile
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    # Required for Chrome inside Docker (shared memory)
+    shm_size: "256mb"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  chrome_profile:
+    driver: local

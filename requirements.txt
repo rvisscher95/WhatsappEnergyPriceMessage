@@ -1,0 +1,30 @@
+# ---------------------------------------------------------------------------
+# Core dependencies
+# ---------------------------------------------------------------------------
+requests>=2.31.0
+pandas>=2.2.0
+python-dotenv>=1.0.0
+
+# ---------------------------------------------------------------------------
+# Scheduler (optional – only needed when running with --schedule)
+# ---------------------------------------------------------------------------
+APScheduler>=3.10.4
+pytz>=2024.1                    # timezone support for APScheduler
+
+# ---------------------------------------------------------------------------
+# WhatsApp backend: pywhatkit  (default backend)
+# ---------------------------------------------------------------------------
+pywhatkit>=5.4
+
+# ---------------------------------------------------------------------------
+# WhatsApp backend: Selenium  (headless Chrome)
+# Uncomment if you plan to use WHATSAPP_BACKEND=selenium
+# ---------------------------------------------------------------------------
+# selenium>=4.20.0
+# webdriver-manager>=4.0.1      # auto-download matching ChromeDriver
+
+# ---------------------------------------------------------------------------
+# AI message enhancement  (optional)
+# Uncomment if you set USE_AI=true and provide OPENAI_API_KEY
+# ---------------------------------------------------------------------------
+# openai>=1.30.0
